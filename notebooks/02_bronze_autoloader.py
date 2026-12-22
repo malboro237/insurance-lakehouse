@@ -1,10 +1,10 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC # 02 - Bronze avec Auto Loader (exercice)
+# MAGIC # 02 - Bronze avec Auto Loader
 # MAGIC
 # MAGIC **Objectif** : une seule fonction d'ingestion, pilotée par la config, qui charge les 4 sources en **singleplex** (une table bronze par source).
 # MAGIC
-# MAGIC À toi d'écrire les parties `TODO`. Le corrigé n'est pas fourni : on le construit ensemble si tu bloques.
+# MAGIC Version complétée : chaque étape est commentée (read, transform, write, wait).
 # MAGIC
 # MAGIC Rappels :
 # MAGIC - Lecture : `spark.readStream.format("cloudFiles")` + `cloudFiles.format` + `cloudFiles.schemaLocation`.
@@ -36,11 +36,35 @@ def ingest(source: str, cfg: dict):
     checkpoint = f"{CHECKPOINTS}/{source}"
     schema_location = f"{CHECKPOINTS}/{source}/_schema"
 
-    # TODO 1 : readStream Auto Loader (format cloudFiles, cloudFiles.format, schemaLocation, options du format)
-    # TODO 2 : ajouter des colonnes techniques : _ingested_at (current_timestamp) et _source_file (_metadata.file_path)
-    # TODO 3 : writeStream avec checkpointLocation, trigger availableNow et toTable(target_table)
-    # TODO 4 : retourner la query et attendre sa fin (query.awaitTermination())
-    raise NotImplementedError(source)
+    # 1. READ : Auto Loader surveille le dossier de la source
+    reader = (
+        spark.readStream
+        .format("cloudFiles")                                  # cloudFiles = Auto Loader
+        .option("cloudFiles.format", cfg["format"])            # format réel des fichiers : json ou csv
+        .option("cloudFiles.schemaLocation", schema_location)  # où Auto Loader range le schéma qu'il a déduit
+        .option("cloudFiles.inferColumnTypes", "true")         # déduit les vrais types (sinon tout est string)
+        .options(**cfg["options"])                             # options propres au format (header pour le CSV)
+    )
+
+    # 2. TRANSFORM : on ajoute seulement des colonnes techniques (le bronze reste brut)
+    df = (
+        reader.load(source_path)
+        .withColumn("_ingested_at", F.current_timestamp())     # quand la ligne est arrivée
+        .withColumn("_source_file", F.col("_metadata.file_path"))  # de quel fichier elle vient
+    )
+
+    # 3. WRITE : écriture incrémentale dans la table bronze
+    query = (
+        df.writeStream
+        .option("checkpointLocation", checkpoint)              # le marque-page : fichiers déjà traités
+        .option("mergeSchema", "true")                         # accepte les nouvelles colonnes dans la table
+        .trigger(availableNow=True)                            # traite tout ce qui est nouveau, puis s'arrête
+        .toTable(target_table)
+    )
+
+    # 4. WAIT : on attend la fin avant de passer à la source suivante
+    query.awaitTermination()
+    return query
 
 # COMMAND ----------
 
