@@ -7,6 +7,10 @@ from pyspark.sql import functions as F
 LANDING = spark.conf.get("landing_path")  # paramètre défini dans la configuration du pipeline
 
 
+# Un Full refresh ne videra jamais ces tables : le bronze peut être la seule copie des données
+PROTECTED = {"pipelines.reset.allowed": "false"}
+
+
 def autoloader(source: str):
     return (
         spark.readStream.format("cloudFiles")
@@ -18,11 +22,11 @@ def autoloader(source: str):
     )
 
 
-@dp.table(name="claims_bronze", comment="Sinistres bruts (Auto Loader)")
+@dp.table(name="claims_bronze", comment="Sinistres bruts (Auto Loader)", table_properties=PROTECTED)
 def claims_bronze():
     return autoloader("claims")
 
 
-@dp.table(name="contracts_bronze", comment="Contrats bruts, flux CDC (Auto Loader)")
+@dp.table(name="contracts_bronze", comment="Journal des changements de contrats (Auto Loader)", table_properties=PROTECTED)
 def contracts_bronze():
     return autoloader("contracts")

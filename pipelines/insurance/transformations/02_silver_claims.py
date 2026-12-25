@@ -5,7 +5,8 @@ from pyspark.sql import functions as F
 # Les règles de qualité : une ligne valide doit toutes les respecter
 RULES = {
     "valid_contract_id": "contract_id IS NOT NULL",
-    "positive_amount": "amount > 0",
+    "known_contract": "contract_exists",
+    "positive_amount": "amount IS NOT NULL AND amount > 0",
     "valid_event_time": "event_time IS NOT NULL",
 }
 # Une ligne invalide = au moins une règle violée
@@ -14,6 +15,13 @@ QUARANTINE_RULE = "NOT ({})".format(" AND ".join(RULES.values()))
 
 @dp.temporary_view(comment="Sinistres typés et dédoublonnés, point de départ commun du silver et de la quarantaine")
 def claims_clean():
+    # Un contrat a plusieurs versions en SCD2 : distinct() évite de multiplier les sinistres dans la jointure
+    known_contracts = (
+        spark.read.table("contracts_scd2")
+        .select("contract_id")
+        .distinct()
+        .withColumn("contract_exists", F.lit(True))
+    )
     return (
         spark.readStream.table("claims_bronze")
         .select(
@@ -29,6 +37,8 @@ def claims_clean():
         )
         .withWatermark("event_time", "14 days")
         .dropDuplicatesWithinWatermark(["claim_id"])
+        .join(known_contracts, "contract_id", "left")
+        .withColumn("contract_exists", F.coalesce("contract_exists", F.lit(False)))
     )
 
 
