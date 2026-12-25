@@ -1,7 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # 00 - Setup
-# MAGIC Crée les schémas `bronze`, `silver`, `gold` et les volumes `landing` (fichiers bruts) et `checkpoints`.
+# MAGIC Crée les schémas `bronze`, `silver`, `gold`, `ldp` (pipeline Lakeflow) et les volumes `landing` (fichiers bruts) et `checkpoints`.
 # MAGIC À lancer une seule fois. Les commandes sont idempotentes (`IF NOT EXISTS`) : on peut les relancer sans risque.
 
 # COMMAND ----------
@@ -12,7 +12,7 @@ print(f"Catalog utilisé : {catalog}")
 
 # COMMAND ----------
 
-for schema in ["bronze", "silver", "gold"]:
+for schema in ["bronze", "silver", "gold", "ldp"]:  # ldp = tables du pipeline Lakeflow
     spark.sql(f"CREATE SCHEMA IF NOT EXISTS {catalog}.{schema} COMMENT 'Insurance Lakehouse - couche {schema}'")
 
 # Volumes = dossiers gouvernés par Unity Catalog (fichiers non tabulaires)
