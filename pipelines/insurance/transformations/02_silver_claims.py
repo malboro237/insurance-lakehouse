@@ -1,4 +1,6 @@
-# Silver claims déclaratif : typage, dédoublonnage, expectations et quarantaine.
+# Silver claims en deux temps :
+#  1. streaming table : typage et dédoublonnage, un travail fait une seule fois par ligne
+#  2. materialized views : contrôle qualité, dont la réponse peut changer quand un contrat arrive en retard
 from pyspark import pipelines as dp
 from pyspark.sql import functions as F
 
@@ -13,15 +15,8 @@ RULES = {
 QUARANTINE_RULE = "NOT ({})".format(" AND ".join(RULES.values()))
 
 
-@dp.temporary_view(comment="Sinistres typés et dédoublonnés, point de départ commun du silver et de la quarantaine")
+@dp.table(name="claims_clean", comment="Sinistres typés et dédoublonnés, avant contrôle qualité")
 def claims_clean():
-    # Un contrat a plusieurs versions en SCD2 : distinct() évite de multiplier les sinistres dans la jointure
-    known_contracts = (
-        spark.read.table("contracts_scd2")
-        .select("contract_id")
-        .distinct()
-        .withColumn("contract_exists", F.lit(True))
-    )
     return (
         spark.readStream.table("claims_bronze")
         .select(
@@ -37,21 +32,31 @@ def claims_clean():
         )
         .withWatermark("event_time", "14 days")
         .dropDuplicatesWithinWatermark(["claim_id"])
+    )
+
+
+@dp.temporary_view(comment="Sinistres avec l'information : le contrat existe-t-il aujourd'hui ?")
+def claims_checked():
+    # Un contrat a plusieurs versions en SCD2 : distinct() évite de multiplier les sinistres dans la jointure
+    known_contracts = (
+        spark.read.table("contracts_scd2")
+        .select("contract_id")
+        .distinct()
+        .withColumn("contract_exists", F.lit(True))
+    )
+    return (
+        spark.read.table("claims_clean")
         .join(known_contracts, "contract_id", "left")
         .withColumn("contract_exists", F.coalesce("contract_exists", F.lit(False)))
     )
 
 
-@dp.table(name="claims_silver", comment="Sinistres valides, dédoublonnés")
+@dp.materialized_view(name="claims_valid", comment="Sinistres valides, dédoublonnés")
 @dp.expect_all_or_drop(RULES)  # les lignes qui violent une règle sont retirées, et comptées dans l'event log
-def claims_silver():
-    return spark.readStream.table("claims_clean")
+def claims_valid():
+    return spark.read.table("claims_checked")
 
 
-@dp.table(name="claims_quarantine", comment="Sinistres rejetés par les règles de qualité, gardés pour analyse")
-def claims_quarantine():
-    return (
-        spark.readStream.table("claims_clean")
-        .filter(QUARANTINE_RULE)
-        .withColumn("_rejected_at", F.current_timestamp())
-    )
+@dp.materialized_view(name="claims_rejected", comment="Sinistres rejetés par les règles de qualité, à l'état actuel")
+def claims_rejected():
+    return spark.read.table("claims_checked").filter(QUARANTINE_RULE)
